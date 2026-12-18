@@ -158,6 +158,34 @@ function stripAnsi(text) {
 }
 
 /**
+ * Output text -> lines without ANSI codes (a final newline adds no line).
+ * @param {string} text
+ * @returns {string[]}
+ */
+function outputLines(text) {
+  if (!text) return [];
+  const lines = stripAnsi(text).split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+/**
+ * Append live lines to a fetched output. Lines that arrived while the fetch
+ * was in flight may already be at its end: the longest prefix of `live`
+ * matching the tail of `fetched` is not repeated.
+ * @param {string[]} fetched
+ * @param {string[]} live
+ * @returns {string[]}
+ */
+function mergeTail(fetched, live) {
+  for (let k = Math.min(fetched.length, live.length); k > 0; k -= 1) {
+    const tail = fetched.slice(fetched.length - k);
+    if (tail.every((line, i) => line === live[i])) return [...fetched, ...live.slice(k)];
+  }
+  return [...fetched, ...live];
+}
+
+/**
  * Who / what started the task.
  * @param {import('./api').Task} task
  * @returns {string | null}
@@ -214,6 +242,8 @@ module.exports = {
   formatAge,
   formatDuration,
   isFinal,
+  mergeTail,
+  outputLines,
   parseTime,
   splitTasks,
   stripAnsi,

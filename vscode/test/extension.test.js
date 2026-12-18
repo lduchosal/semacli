@@ -70,16 +70,61 @@ const TASKS = [
   { id: 6, status: 'mystery', template_id: 1, tpl_alias: 'odd' },
 ];
 
-/** Activate against a fresh stub; returns the controller and the fake API. */
-async function setup({ tasks = TASKS, loadConfig = () => cfg, folders = true } = {}) {
+/** Fake live feed: records start/stop, exposes the controller's handlers. */
+function fakeFeed() {
+  const feed = {
+    handlers: null,
+    started: [],
+    stops: 0,
+    start(c) {
+      feed.started.push(c);
+    },
+    stop() {
+      feed.stops += 1;
+    },
+  };
+  return feed;
+}
+
+/** Activate against a fresh stub; returns the controller, fake API and fake feed. */
+async function setup({
+  tasks = TASKS,
+  loadConfig = () => cfg,
+  folders = true,
+  refresh = true,
+} = {}) {
   stub.reset();
   stub.folders = folders ? [{ uri: vscode.Uri.file('/ws') }] : undefined;
   const api = fakeApi(tasks);
+  const feed = fakeFeed();
   const context = { subscriptions: [] };
-  const controller = activate(context, { loadConfig, makeApi: () => api, now: () => NOW });
-  await controller.refresh();
-  return { controller, api, context };
+  const controller = activate(context, {
+    loadConfig,
+    makeApi: () => api,
+    makeFeed: (handlers) => {
+      feed.handlers = handlers;
+      return feed;
+    },
+    now: () => NOW,
+  });
+  if (refresh) await controller.refresh();
+  return { controller, api, context, feed };
 }
+
+/** Count the REST calls the extension makes from now on. */
+function countCalls(api) {
+  const calls = [];
+  for (const name of ['listTasks', 'getTask', 'getRawOutput']) {
+    const original = api[name];
+    api[name] = async (...args) => {
+      calls.push(name);
+      return original(...args);
+    };
+  }
+  return calls;
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 function roots(controller) {
   return controller.tree.getChildren();
@@ -287,39 +332,273 @@ test('open in browser: project history or one task', async (t) => {
   assert.equal(stub.callsOf('openExternal').length, 2);
 });
 
-test('refresh command and auto-refresh timer follow the settings', async (t) => {
+test('refresh command; settings changes regroup without an API call', async (t) => {
   const { controller, api, context } = await setup();
-  assert.ok(controller.timer, 'armed with the 15s default');
+  t.after(() => controller.timer && clearInterval(controller.timer));
   api.tasks = [TASKS[0]];
   await stub.commands.get('semacli.refresh')();
   assert.equal(controller.view.badge, undefined);
 
-  stub.settings['semacli.autoRefreshSeconds'] = 0;
+  api.tasks = TASKS;
+  await controller.refresh();
+  const calls = countCalls(api);
+  stub.settings['semacli.finishedLimit'] = 0;
   for (const listener of stub.configListeners) listener({ affectsConfiguration: () => true });
-  assert.equal(controller.timer, null);
+  assert.deepEqual(roots(controller)[1].tasks, []);
   for (const listener of stub.configListeners) listener({ affectsConfiguration: () => false });
+  assert.deepEqual(calls, []);
 
-  // Every subscription disposes cleanly (timer included).
+  // Every subscription disposes cleanly (ticker and feed included).
   for (const sub of context.subscriptions) sub.dispose();
-  t.after(() => controller.timer && clearInterval(controller.timer));
 });
 
-test('auto-refresh ticks only while the window is focused', async (t) => {
+test('ticker: redraws durations while focused and tasks run, never calls the API', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { controller, api } = await setup();
-  let calls = 0;
-  const original = api.listTasks;
-  api.listTasks = async () => {
-    calls += 1;
-    return original();
-  };
+  const calls = countCalls(api);
+  controller.tree.emitter.fired = [];
   stub.focused = false;
-  t.mock.timers.tick(15000);
-  assert.equal(calls, 0);
+  t.mock.timers.tick(5000);
+  assert.equal(controller.tree.emitter.fired.length, 0);
   stub.focused = true;
-  t.mock.timers.tick(15000);
-  assert.equal(calls, 1);
+  t.mock.timers.tick(5000);
+  assert.equal(controller.tree.emitter.fired.length, 1);
+  api.tasks = [TASKS[0]];
+  await controller.refresh();
+  controller.tree.emitter.fired = [];
+  t.mock.timers.tick(5000);
+  assert.equal(controller.tree.emitter.fired.length, 0, 'nothing runs');
+  assert.deepEqual(calls, ['listTasks']);
   clearInterval(controller.timer);
+});
+
+test('activation: no REST call, the feed starts; its connection lists once', async (t) => {
+  const { controller, api, feed } = await setup({ refresh: false });
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  assert.deepEqual(feed.started, [cfg]);
+  assert.deepEqual(roots(controller), []);
+  assert.equal(controller.view.description, 'project 1');
+  const calls = countCalls(api);
+  feed.handlers.onOpen();
+  await flush();
+  assert.equal(controller.live, true);
+  assert.deepEqual(calls, ['listTasks']);
+  assert.equal(roots(controller)[0].tasks.length, 3);
+  // A refresh with the same config keeps the feed as is.
+  await controller.refresh();
+  assert.equal(feed.started.length, 1);
+});
+
+test('activation: an unusable config shows why and starts no feed', async (t) => {
+  const { controller, feed } = await setup({
+    refresh: false,
+    loadConfig: () => {
+      throw new Error('No semacli.ini found');
+    },
+  });
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  assert.deepEqual(feed.started, []);
+  assert.deepEqual(roots(controller), [{ kind: 'message', text: 'No semacli.ini found' }]);
+});
+
+test('feed: config edits restart it, a broken config stops it', async (t) => {
+  const { controller, api, feed } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  controller.tree.deps.makeApi = (c) => Object.assign(api, { cfg: c });
+  controller.tree.deps.loadConfig = () => ({ ...cfg, token: 'new' });
+  await controller.refresh();
+  assert.equal(feed.started.at(-1).token, 'new');
+  controller.tree.deps.loadConfig = () => {
+    throw new Error('gone');
+  };
+  await controller.refresh();
+  assert.equal(feed.stops, 1);
+  assert.equal(controller.live, null);
+});
+
+test('feed down: the view says why; lists once only if nothing is shown', async (t) => {
+  const { controller, api, feed } = await setup({ refresh: false });
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  const calls = countCalls(api);
+  feed.handlers.onDown('HTTP 401 (no WebSocket upgrade)', 2000);
+  await flush();
+  assert.equal(controller.live, false);
+  assert.equal(
+    controller.view.message,
+    'Live updates unavailable (HTTP 401 (no WebSocket upgrade)), retrying in 2s. Refresh reloads the list.',
+  );
+  assert.deepEqual(calls, ['listTasks']);
+  feed.handlers.onDown('again', 4000);
+  await flush();
+  assert.deepEqual(calls, ['listTasks'], 'retries do not poll');
+  feed.handlers.onOpen();
+  await flush();
+  assert.equal(controller.view.message, undefined);
+});
+
+test('live update: status, groups and badge change without an API call', async (t) => {
+  const { controller, api, feed } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  const calls = countCalls(api);
+  feed.handlers.onMessage({
+    type: 'update',
+    task_id: 4,
+    project_id: 1,
+    template_id: 1,
+    status: 'success',
+    start: null,
+    end: '2026-10-02T11:59:30Z',
+  });
+  const [running, finished] = roots(controller);
+  assert.deepEqual(
+    running.tasks.map((x) => x.id),
+    [5, 6],
+  );
+  assert.deepEqual(finished.tasks[0], {
+    ...TASKS[1],
+    status: 'success',
+    end: '2026-10-02T11:59:30Z',
+  });
+  assert.deepEqual(controller.view.badge, { value: 2, tooltip: '2 running tasks' });
+  // Other message types are ignored.
+  feed.handlers.onMessage({ type: 'other', task_id: 4, project_id: 1 });
+  assert.deepEqual(calls, []);
+});
+
+test('live update: a new task borrows its template name, or triggers one list', async (t) => {
+  const { controller, api, feed } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  const calls = countCalls(api);
+  feed.handlers.onMessage({
+    type: 'update',
+    task_id: 7,
+    project_id: 1,
+    template_id: 1,
+    status: 'starting',
+    start: null,
+    end: null,
+  });
+  const started = roots(controller)[0].tasks.find((x) => x.id === 7);
+  assert.equal(started.tpl_alias, 'mtree');
+  assert.equal(started.status, 'starting');
+  assert.deepEqual(calls, []);
+
+  feed.handlers.onMessage({
+    type: 'update',
+    task_id: 8,
+    project_id: 1,
+    template_id: 42,
+    status: 'starting',
+  });
+  assert.equal(roots(controller)[0].tasks.find((x) => x.id === 8).tpl_alias, undefined);
+  await flush();
+  assert.deepEqual(calls, ['listTasks']);
+  assert.equal(controller.tree.incomplete, false);
+});
+
+test('live update: ignored until a list is loaded', async (t) => {
+  const { controller, feed } = await setup({ refresh: false });
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  feed.handlers.onMessage({ type: 'update', task_id: 4, project_id: 1, status: 'error' });
+  assert.deepEqual(roots(controller), []);
+  assert.equal(controller.view.badge, undefined);
+});
+
+test('stopTask: live, the feed brings the new status (no reload)', async (t) => {
+  const { controller, api } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  controller.live = true;
+  const calls = countCalls(api);
+  stub.answers.push('Stop');
+  await stub.commands.get('semacli.stopTask')({ kind: 'task', task: TASKS[1] });
+  assert.deepEqual(api.stopped, [[4, false]]);
+  assert.deepEqual(calls, []);
+});
+
+test('documents: live output appended, one render per burst, no API call', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { controller, api, feed } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  const provider = stub.docProviders.get('semacli-task');
+  const uri = vscode.Uri.from({ scheme: 'semacli-task', path: '/4/x.log' });
+  stub.documents.push({ uri }, { uri: vscode.Uri.file('/other') });
+  await provider.provideTextDocumentContent(uri);
+  const calls = countCalls(api);
+  provider.emitter.fired = [];
+  feed.handlers.onMessage({ type: 'log', task_id: 4, project_id: 1, output: 'TASK [a]' });
+  feed.handlers.onMessage({ type: 'log', task_id: 4, project_id: 1, output: '\x1b[32mok\x1b[0m' });
+  feed.handlers.onMessage({ type: 'log', task_id: 4, project_id: 1 });
+  feed.handlers.onMessage({ type: 'log', task_id: 99, project_id: 1, output: 'not open' });
+  assert.equal(provider.emitter.fired.length, 0);
+  t.mock.timers.tick(300);
+  assert.deepEqual(
+    provider.emitter.fired.map((u) => u.path),
+    ['/4/x.log'],
+  );
+  const text = await provider.provideTextDocumentContent(uri);
+  assert.match(text, /output of 4\nTASK \[a\]\nok\n$/);
+  feed.handlers.onMessage({
+    type: 'update',
+    task_id: 4,
+    project_id: 1,
+    status: 'stopping',
+  });
+  t.mock.timers.tick(300);
+  assert.match(await provider.provideTextDocumentContent(uri), /Status: {3}stopping/);
+  assert.deepEqual(calls, []);
+  // Updates of tasks without a document are ignored.
+  feed.handlers.onMessage({ type: 'update', task_id: 3, project_id: 1, status: 'error' });
+  assert.equal(provider.cache.has(3), false);
+});
+
+test('documents: once the task ends, the stored output is fetched again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { controller, api, feed } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  const provider = stub.docProviders.get('semacli-task');
+  const uri = vscode.Uri.from({ scheme: 'semacli-task', path: '/4/x.log' });
+  stub.documents.push({ uri });
+  await provider.provideTextDocumentContent(uri);
+  const calls = countCalls(api);
+  feed.handlers.onMessage({ type: 'update', task_id: 4, project_id: 1, status: 'success' });
+  t.mock.timers.tick(300);
+  await provider.provideTextDocumentContent(uri);
+  assert.deepEqual(calls, ['getTask', 'getRawOutput']);
+  // Final now: refreshActive leaves it alone.
+  await provider.provideTextDocumentContent(uri);
+  assert.equal(calls.length, 2);
+});
+
+test('documents: lines received during the fetch are merged, not repeated', async (t) => {
+  const { controller, api, feed } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  const provider = stub.docProviders.get('semacli-task');
+  const uri = vscode.Uri.from({ scheme: 'semacli-task', path: '/4/x.log' });
+  stub.documents.push({ uri });
+  let release;
+  api.getRawOutput = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  const pending = provider.provideTextDocumentContent(uri);
+  feed.handlers.onMessage({ type: 'log', task_id: 4, project_id: 1, output: 'b' });
+  feed.handlers.onMessage({ type: 'log', task_id: 4, project_id: 1, output: 'c' });
+  feed.handlers.onMessage({ type: 'update', task_id: 4, project_id: 1, status: 'error' });
+  release('a\nb\n');
+  assert.match(await pending, /-{72}\na\nb\nc\n$/);
+  assert.ok(provider.stale.has(4), 'a status change during the fetch fetches again');
+  clearTimeout(provider.renderTimer);
+});
+
+test('documents: a closed document stops collecting output', async (t) => {
+  const { controller, feed } = await setup();
+  t.after(() => controller.timer && clearInterval(controller.timer));
+  const provider = stub.docProviders.get('semacli-task');
+  const uri = vscode.Uri.from({ scheme: 'semacli-task', path: '/4/x.log' });
+  await provider.provideTextDocumentContent(uri);
+  assert.ok(provider.cache.has(4));
+  feed.handlers.onMessage({ type: 'log', task_id: 4, project_id: 1, output: 'x' });
+  assert.equal(provider.cache.has(4), false);
 });
 
 test('finishedLimit setting caps the Finished group', async (t) => {
@@ -337,12 +616,14 @@ test('taskIdOf / deactivate', () => {
   assert.equal(deactivate(), undefined);
 });
 
-test('activate without deps uses the real config loader', async (t) => {
+test('activate without deps uses the real config loader', async () => {
   stub.reset();
   stub.folders = [{ uri: vscode.Uri.file('/nonexistent-semacli-ws') }];
-  const controller = activate({ subscriptions: [] });
-  t.after(() => controller.timer && clearInterval(controller.timer));
+  const context = { subscriptions: [] };
+  const controller = activate(context);
   await controller.refresh();
+  // A ~/.semacli.ini may exist: never leave a real feed connecting.
+  for (const sub of context.subscriptions) sub.dispose();
   // Either no semacli.ini at all, or ~/.semacli.ini incomplete: a message, no crash.
   const [first] = roots(controller);
   assert.ok(first.kind === 'message' || first.kind === 'group');

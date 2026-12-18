@@ -127,12 +127,6 @@
     "configuration": {
       "title": "semacli",
       "properties": {
-        "semacli.autoRefreshSeconds": {
-          "type": "number",
-          "default": 15,
-          "minimum": 0,
-          "description": "Refresh the task list and the open task detail every N seconds (0 disables it). Skipped while the VS Code window is in the background."
-        },
         "semacli.finishedLimit": {
           "type": "number",
           "default": 50,

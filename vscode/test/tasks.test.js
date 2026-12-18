@@ -5,6 +5,8 @@ const {
   formatAge,
   formatDuration,
   isFinal,
+  mergeTail,
+  outputLines,
   parseTime,
   splitTasks,
   stripAnsi,
@@ -149,4 +151,19 @@ test('detailText: minimal task, user origin, no output yet', () => {
     text,
     /^Task #7 tpl7\nStatus: {3}waiting\nTemplate: tpl7\nOrigin: {3}user #2\nURL: {6}u\n-+\n\(no output yet\)\n$/,
   );
+});
+
+test('outputLines: ANSI stripped, final newline adds no line', () => {
+  assert.deepEqual(outputLines(''), []);
+  assert.deepEqual(outputLines('a\n\x1b[0;32mb\x1b[0m\n'), ['a', 'b']);
+  assert.deepEqual(outputLines('a\n\nb'), ['a', '', 'b']);
+});
+
+test('mergeTail: live lines already at the end of the fetch are not repeated', () => {
+  assert.deepEqual(mergeTail(['a', 'b', 'c'], ['b', 'c', 'd']), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(mergeTail(['a', 'b'], ['c']), ['a', 'b', 'c']);
+  assert.deepEqual(mergeTail(['a'], []), ['a']);
+  assert.deepEqual(mergeTail([], ['x']), ['x']);
+  // The longest overlap wins.
+  assert.deepEqual(mergeTail(['x', 'x'], ['x', 'x', 'y']), ['x', 'x', 'y']);
 });
