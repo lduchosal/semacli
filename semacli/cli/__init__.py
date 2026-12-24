@@ -30,6 +30,7 @@ EXAMPLES
   sem sched create --template mtree --cron '0 3 * * *'
 
 Config: ./semacli.ini, ~/.semacli.ini, /usr/local/etc/semacli.ini
+        overridden by SEMAPHORE_URL, SEMAPHORE_PROJECT, SEMAPHORE_TOKEN
 """
 
 

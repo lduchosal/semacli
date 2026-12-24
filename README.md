@@ -67,7 +67,8 @@ code --install-extension semacli-vscode-<version>.vsix
 
 It finds `semacli.ini` from the workspace folder upwards (then
 `~/.semacli.ini`, `/usr/local/etc/semacli.ini`) and honours `[auth]`,
-`load_dotenv` and the TLS settings like the CLI. Details:
+`load_dotenv`, the TLS settings and the `SEMAPHORE_*` environment
+overrides like the CLI. Details:
 [`vscode/README.md`](vscode/README.md).
 
 ## Quick Start
@@ -91,6 +92,30 @@ verify_ssl = true
 ```
 
 Get a bearer token from the Semaphore UI: **User Settings → API Tokens → Create**.
+
+### Configuration from the environment
+
+`semacli.ini` is optional. Three environment variables override it key
+by key, and are enough on their own when no file exists:
+
+| Variable            | Replaces                        |
+|---------------------|---------------------------------|
+| `SEMAPHORE_URL`     | `[semaphore] url`               |
+| `SEMAPHORE_PROJECT` | `[semaphore] project`           |
+| `SEMAPHORE_TOKEN`   | the token resolved from `[auth]`|
+
+```bash
+SEMAPHORE_URL=https://semaphore.example SEMAPHORE_TOKEN=... SEMAPHORE_PROJECT=1 sem project
+```
+
+**The environment wins over the file**, so one invocation behaves the
+same whatever directory it runs from — a `./semacli.ini` picked up by
+accident cannot redirect it to another server. An empty variable counts
+as unset. `[settings]` and `[hook]` still come from the file when there
+is one (defaults otherwise). `sem -v …` prints where the configuration
+came from: `DEBUG: config: <file> + environment (SEMAPHORE_URL) -> <url>`.
+
+An explicit `-c path.ini` that does not exist is still an error.
 
 ### Basic Usage
 

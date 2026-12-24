@@ -190,7 +190,8 @@ Resource groups expose the same vocabulary:
 ### 4.3 Shared options
 Available on every group, via `@common_options` + `@output_options`:
 
-- `-c, --config TEXT` — path to semacli.ini.
+- `-c, --config TEXT` — path to semacli.ini (optional when `SEMAPHORE_URL`
+  is set; the `SEMAPHORE_*` variables override the file, ken #1443).
 - `-v, --verbose` — increase verbosity, repeatable.
 - `-q, --quiet` — minimal output.
 - `--json` — output as JSON.
@@ -273,6 +274,7 @@ HELP
   sem <cmd> --help   Per-command details + examples.
 
 Config: ./semacli.ini, ~/.semacli.ini, /usr/local/etc/semacli.ini
+        overridden by SEMAPHORE_URL, SEMAPHORE_PROJECT, SEMAPHORE_TOKEN
 ```
 
 ---

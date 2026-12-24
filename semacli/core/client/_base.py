@@ -61,6 +61,8 @@ class BaseClient:
         self.config = config
         self.verbose = verbose
         self._session: requests.Session | None = None
+        if verbose >= 1:
+            print(f"DEBUG: config: {config.describe_source()}", file=sys.stderr)
         self._warn_insecure()
 
     def _warn_insecure(self) -> None:

@@ -167,3 +167,71 @@ test('loadConfig: reads the file found, reports what is missing', () => {
   assert.equal(cfg.project, 3);
   assert.equal(cfg.configFile, file);
 });
+
+test('env overrides: SEMAPHORE_URL / _PROJECT / _TOKEN win over the file (ken #1443)', () => {
+  const text = `${BASE}bearer_token = file-token\n`;
+  const fromFile = parseConfig(text, '/x/semacli.ini', {});
+  assert.equal(fromFile.url, 'https://sema.example/semaphore');
+  assert.equal(fromFile.token, 'file-token');
+  assert.equal(fromFile.project, 1);
+
+  const env = {
+    SEMAPHORE_URL: 'https://env.example/',
+    SEMAPHORE_PROJECT: '9',
+    SEMAPHORE_TOKEN: 'env-token',
+  };
+  const fromEnv = parseConfig(text, '/x/semacli.ini', env);
+  assert.equal(fromEnv.url, 'https://env.example');
+  assert.equal(fromEnv.token, 'env-token');
+  assert.equal(fromEnv.project, 9);
+
+  const empty = parseConfig(text, '/x/semacli.ini', {
+    SEMAPHORE_URL: '',
+    SEMAPHORE_PROJECT: '',
+    SEMAPHORE_TOKEN: '',
+  });
+  assert.equal(empty.url, 'https://sema.example/semaphore');
+
+  assert.throws(
+    () => parseConfig(text, '/x/semacli.ini', { SEMAPHORE_PROJECT: 'abc' }),
+    /SEMAPHORE_PROJECT: not an integer/,
+  );
+  assert.throws(() => parseConfig('[settings]\n', '/x/semacli.ini', env), /Missing \[semaphore\]/);
+  assert.throws(() => parseConfig('', null, { SEMAPHORE_URL: 'http://plain' }), /Plain HTTP/);
+});
+
+test('env overrides: SEMAPHORE_TOKEN wins over [auth] env_var', () => {
+  const text = `${BASE}[auth]\nmethod = env_var\nenv_var = OTHER\n`;
+  const cfg = parseConfig(text, '/x/semacli.ini', { OTHER: 'other', SEMAPHORE_TOKEN: 'env-token' });
+  assert.equal(cfg.token, 'env-token');
+});
+
+test('env overrides: a .env beside the ini can set SEMAPHORE_URL', () => {
+  const dir = tmpdir();
+  fs.writeFileSync(path.join(dir, '.env'), 'SEMAPHORE_URL=https://dotenv.example\n');
+  const ini = path.join(dir, 'semacli.ini');
+  const cfg = parseConfig(`${BASE}[settings]\nload_dotenv = true\n`, ini, {});
+  assert.equal(cfg.url, 'https://dotenv.example');
+});
+
+test('loadConfig: no semacli.ini, the environment alone is enough', () => {
+  const emptyHome = tmpdir();
+  const root = tmpdir();
+  assert.throws(() => loadConfig(root, {}, emptyHome), /SEMAPHORE_URL is not set/);
+  const env = { SEMAPHORE_URL: 'https://env.example' };
+  assert.throws(
+    () => loadConfig(root, env, emptyHome),
+    /No API token resolved from the environment/,
+  );
+  assert.throws(
+    () => loadConfig(root, { ...env, SEMAPHORE_TOKEN: 't' }, emptyHome),
+    /set SEMAPHORE_PROJECT/,
+  );
+  const cfg = loadConfig(root, { ...env, SEMAPHORE_TOKEN: 't', SEMAPHORE_PROJECT: '4' }, emptyHome);
+  assert.equal(cfg.configFile, null);
+  assert.equal(cfg.url, 'https://env.example');
+  assert.equal(cfg.token, 't');
+  assert.equal(cfg.project, 4);
+  assert.equal(cfg.timeout, 30);
+  assert.equal(cfg.verifySsl, true);
+});

@@ -448,3 +448,156 @@ class TestLoadConfig:
         cfg = load_config(str(ini))
         assert cfg.allow_http is True
         assert cfg.url == "http://semaphore.example"
+
+
+class TestEnvironmentOverrides:
+    """SEMAPHORE_URL / _PROJECT / _TOKEN win over semacli.ini (ken #1443, GH #3)."""
+
+    _INI = """
+        [semaphore]
+        url = https://from-file.example
+        project = 1
+
+        [auth]
+        method = bearer_token
+        bearer_token = file-token
+
+        [settings]
+        timeout = 42
+        """
+
+    def test_no_file_and_env_url_builds_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("SEMAPHORE_URL", "https://from-env.example/")
+        monkeypatch.setenv("SEMAPHORE_TOKEN", "env-token")
+        monkeypatch.setenv("SEMAPHORE_PROJECT", "7")
+        cfg = load_config()
+        assert cfg.url == "https://from-env.example"
+        assert cfg.bearer_token == "env-token"
+        assert cfg.project == 7
+        assert cfg.timeout == 30
+        assert cfg.config_file is None
+        assert cfg.env_overrides == ("SEMAPHORE_URL", "SEMAPHORE_PROJECT", "SEMAPHORE_TOKEN")
+
+    def test_no_file_and_no_env_url_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("SEMAPHORE_TOKEN", "env-token")
+        with pytest.raises(ConfigurationError, match="SEMAPHORE_URL is not set"):
+            load_config()
+
+    def test_explicit_missing_file_raises_even_with_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SEMAPHORE_URL", "https://from-env.example")
+        with pytest.raises(ConfigurationError, match="not found"):
+            load_config(str(tmp_path / "typo.ini"))
+
+    def test_env_wins_over_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        ini = _write_ini(tmp_path, self._INI)
+        monkeypatch.setenv("SEMAPHORE_URL", "https://from-env.example")
+        monkeypatch.setenv("SEMAPHORE_PROJECT", "9")
+        monkeypatch.setenv("SEMAPHORE_TOKEN", "env-token")
+        cfg = load_config(str(ini))
+        assert cfg.url == "https://from-env.example"
+        assert cfg.project == 9
+        assert cfg.bearer_token == "env-token"
+        assert cfg.timeout == 42  # [settings] still read from the file
+        assert cfg.config_file == ini
+
+    def test_file_used_when_env_absent(self, tmp_path: Path) -> None:
+        cfg = load_config(str(_write_ini(tmp_path, self._INI)))
+        assert cfg.url == "https://from-file.example"
+        assert cfg.project == 1
+        assert cfg.bearer_token == "file-token"
+        assert cfg.env_overrides == ()
+
+    def test_empty_env_counts_as_unset(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ini = _write_ini(tmp_path, self._INI)
+        for name in ("SEMAPHORE_URL", "SEMAPHORE_PROJECT", "SEMAPHORE_TOKEN"):
+            monkeypatch.setenv(name, "")
+        cfg = load_config(str(ini))
+        assert cfg.url == "https://from-file.example"
+        assert cfg.project == 1
+        assert cfg.bearer_token == "file-token"
+
+    def test_env_token_wins_over_auth_env_var(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ini = _write_ini(
+            tmp_path,
+            """
+            [semaphore]
+            url = https://from-file.example
+
+            [auth]
+            method = env_var
+            env_var = OTHER_TOKEN
+            """,
+        )
+        monkeypatch.setenv("OTHER_TOKEN", "other")
+        monkeypatch.setenv("SEMAPHORE_TOKEN", "env-token")
+        assert load_config(str(ini)).bearer_token == "env-token"
+
+    def test_env_url_over_http_still_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("SEMAPHORE_URL", "http://plain.example")
+        with pytest.raises(ConfigurationError, match="Plain HTTP"):
+            load_config()
+
+    def test_env_project_not_integer_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SEMAPHORE_PROJECT", "abc")
+        with pytest.raises(ConfigurationError, match="SEMAPHORE_PROJECT"):
+            load_config(str(_write_ini(tmp_path, self._INI)))
+
+    def test_file_project_not_integer_raises(self, tmp_path: Path) -> None:
+        ini = _write_ini(tmp_path, "[semaphore]\nurl = https://x.example\nproject = one\n")
+        with pytest.raises(ConfigurationError, match=r"\[semaphore\] project"):
+            load_config(str(ini))
+
+    def test_missing_semaphore_section_still_raises_with_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SEMAPHORE_URL", "https://from-env.example")
+        ini = _write_ini(tmp_path, "[settings]\ntimeout = 5\n")
+        with pytest.raises(ConfigurationError, match=r"Missing \[semaphore\]"):
+            load_config(str(ini))
+
+    def test_dotenv_url_overrides_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ini = _write_ini(
+            tmp_path,
+            """
+            [semaphore]
+            url = https://from-file.example
+
+            [settings]
+            load_dotenv = true
+            """,
+        )
+        (tmp_path / ".env").write_text("SEMAPHORE_URL=https://from-dotenv.example\n")
+        (tmp_path / ".env").chmod(0o600)
+        assert load_config(str(ini)).url == "https://from-dotenv.example"
+
+    def test_describe_source(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        ini = _write_ini(tmp_path, self._INI)
+        assert load_config(str(ini)).describe_source() == f"{ini} -> https://from-file.example"
+        monkeypatch.setenv("SEMAPHORE_URL", "https://from-env.example")
+        assert load_config(str(ini)).describe_source() == (
+            f"{ini} + environment (SEMAPHORE_URL) -> https://from-env.example"
+        )
+        bare = SemaphoreConfig(url="https://x.example")
+        assert bare.describe_source() == "no semacli.ini -> https://x.example"

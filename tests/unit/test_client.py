@@ -231,6 +231,15 @@ class TestErrorMapping:
         out = capsys.readouterr().out
         assert "GET" in out and "Response:" in out
 
+    def test_verbose_names_config_source(self, capsys: pytest.CaptureFixture[str]) -> None:
+        cfg = _cfg()
+        SemaphoreClient(cfg, verbose=1)
+        assert f"DEBUG: config: {cfg.describe_source()}" in capsys.readouterr().err
+
+    def test_quiet_does_not_name_config_source(self, capsys: pytest.CaptureFixture[str]) -> None:
+        SemaphoreClient(_cfg())
+        assert "config:" not in capsys.readouterr().err
+
 
 class TestInsecureWarnings:
     def test_no_warning_when_secure(self, capsys: pytest.CaptureFixture[str]) -> None:

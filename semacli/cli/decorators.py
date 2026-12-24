@@ -29,9 +29,12 @@ def _inherit_verbose(ctx: click.Context, _param: click.Parameter, value: int) ->
 
 def common_options(func: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator for common CLI options."""
-    func = click.option("-c", "--config", default="semacli.ini", help="Configuration file path")(
-        func
-    )
+    func = click.option(
+        "-c",
+        "--config",
+        default="semacli.ini",
+        help="Configuration file path (SEMAPHORE_URL/_PROJECT/_TOKEN override it).",
+    )(func)
     func = click.option(
         "-v",
         "--verbose",
@@ -59,7 +62,7 @@ def project_option(func: Callable[..., Any]) -> Callable[..., Any]:
         "project_override",
         type=int,
         default=None,
-        help="Project id (overrides [semaphore] project= in semacli.ini)",
+        help="Project id (overrides SEMAPHORE_PROJECT and [semaphore] project=)",
     )(func)
 
 
@@ -68,8 +71,8 @@ def resolve_project(cfg: SemaphoreConfig, override: int | None) -> int:
     pid = override if override is not None else cfg.project
     if pid is None:
         msg = (
-            "Project id required: pass --project N or set 'project = N' "
-            "in the [semaphore] section of semacli.ini."
+            "Project id required: pass --project N, set SEMAPHORE_PROJECT "
+            "or 'project = N' in the [semaphore] section of semacli.ini."
         )
         raise ConfigurationError(msg)
     return pid

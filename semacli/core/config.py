@@ -11,8 +11,11 @@ from pathlib import Path
 import click
 from dotenv import load_dotenv
 
+from .config_env import ENV_TOKEN, ENV_URL, env, env_overrides, resolve_project, resolve_url
 from .exceptions import ConfigurationError
 from .hooks import HookConfig, parse_hook_config
+
+DEFAULT_CONFIG_NAME = "semacli.ini"
 
 
 @dataclass
@@ -29,10 +32,24 @@ class SemaphoreConfig:
     load_dotenv: bool = False
     load_dotenv_file: str | None = None
     use_system_ca: bool = False
+    config_file: Path | None = None
+    env_overrides: tuple[str, ...] = ()
+
+    def describe_source(self) -> str:
+        """Where this configuration came from, for ``-v`` (ken #1443)."""
+        where = str(self.config_file) if self.config_file else "no semacli.ini"
+        if self.env_overrides:
+            where += f" + environment ({', '.join(self.env_overrides)})"
+        return f"{where} -> {self.url}"
 
 
-def load_config(config_path: str = "semacli.ini") -> SemaphoreConfig:
-    """Load configuration from file.
+def load_config(config_path: str = DEFAULT_CONFIG_NAME) -> SemaphoreConfig:
+    """Load configuration from semacli.ini and the environment.
+
+    ``SEMAPHORE_URL``, ``SEMAPHORE_PROJECT`` and ``SEMAPHORE_TOKEN``
+    override the file key by key. The file is optional when it is the
+    default name and ``SEMAPHORE_URL`` is set; an explicit ``-c`` path
+    that does not exist is always an error.
 
     Raises:
         ConfigurationError: If configuration is invalid
@@ -42,7 +59,11 @@ def load_config(config_path: str = "semacli.ini") -> SemaphoreConfig:
     config_file = _find_config_file(config_path)
 
     if not config_file or not Path(config_file).exists():
+        if config_path == DEFAULT_CONFIG_NAME and env(ENV_URL):
+            return _parse_config(config, None)
         msg = f"Configuration file not found: {config_path}"
+        if config_path == DEFAULT_CONFIG_NAME:
+            msg += f" (and {ENV_URL} is not set)"
         raise ConfigurationError(msg)
 
     try:
@@ -84,7 +105,15 @@ def _find_config_file(config_path: str) -> str | None:
 def _resolve_token(
     config: configparser.ConfigParser, sema_section: configparser.SectionProxy
 ) -> str | None:
-    """Resolve the bearer token from [auth] (bearer_token / env_var) or [semaphore]."""
+    """Resolve the bearer token: SEMAPHORE_TOKEN, then [auth] or [semaphore].
+
+    SEMAPHORE_TOKEN wins over the file like the other environment
+    overrides — a URL taken from the environment must not be sent a
+    token chosen by whichever semacli.ini the cwd happened to hold.
+    """
+    env_token = env(ENV_TOKEN)
+    if env_token:
+        return env_token
     if "auth" not in config:
         return sema_section.get("bearer_token")
     auth_section = config["auth"]
@@ -110,35 +139,35 @@ def _clean_url(url: str, *, allow_http: bool) -> str:
     return clean_url
 
 
-def _parse_config(config: configparser.ConfigParser, config_file: Path) -> SemaphoreConfig:
-    """Parse configuration into SemaphoreConfig object."""
+def _parse_config(config: configparser.ConfigParser, config_file: Path | None) -> SemaphoreConfig:
+    """Parse configuration into SemaphoreConfig object.
+
+    ``config_file`` is None when no semacli.ini exists and the whole
+    configuration comes from the environment.
+    """
     if "semaphore" not in config:
-        msg = "Missing [semaphore] section in configuration"
-        raise ConfigurationError(msg)
+        if config_file is not None:
+            msg = "Missing [semaphore] section in configuration"
+            raise ConfigurationError(msg)
+        config.add_section("semaphore")
 
     sema_section = config["semaphore"]
-
-    url = sema_section.get("url")
-    if not url:
-        msg = "Missing 'url' in [semaphore] section"
-        raise ConfigurationError(msg)
-
-    project_raw = sema_section.get("project")
-    project = int(project_raw) if project_raw else None
 
     timeout, verify_ssl, allow_http, load_dotenv_flag, load_dotenv_file, use_system_ca = (
         _parse_settings(config)
     )
 
-    # Apply dotenv BEFORE resolving env-based auth so SEMAPHORE_TOKEN-style
+    # Apply dotenv BEFORE reading the environment so SEMAPHORE_*-style
     # vars sourced from .env are visible when we read os.environ below.
-    if load_dotenv_flag:
+    if load_dotenv_flag and config_file is not None:
         _apply_dotenv(config_file, load_dotenv_file)
 
+    url = resolve_url(sema_section)
+    project = resolve_project(sema_section)
     bearer_token = _resolve_token(config, sema_section)
 
     hooks = HookConfig()
-    if "hook" in config:
+    if "hook" in config and config_file is not None:
         try:
             hooks = parse_hook_config(dict(config["hook"]), config_file)
         except ValueError as exc:
@@ -157,6 +186,8 @@ def _parse_config(config: configparser.ConfigParser, config_file: Path) -> Semap
         load_dotenv=load_dotenv_flag,
         load_dotenv_file=load_dotenv_file,
         use_system_ca=use_system_ca,
+        config_file=config_file,
+        env_overrides=env_overrides(),
     )
 
 
