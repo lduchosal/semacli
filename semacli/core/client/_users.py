@@ -43,8 +43,12 @@ class UsersMixin(BaseClient):
         self._request(f"user/tokens/{token_id}", method="DELETE")
 
     def get_info(self) -> ApiInfo:
-        """GET /api/info — server metadata (no auth required)."""
-        data = self._request("info", require_auth=False)
+        """GET /api/info — server metadata.
+
+        Semaphore requires the bearer token on this endpoint (401 without);
+        only /api/ping is anonymous (ken #1471).
+        """
+        data = self._request("info")
         if not isinstance(data, dict):
             msg = "Unexpected response for /info"
             raise SemaphoreAPIError(msg)

@@ -83,7 +83,13 @@ class TestServerInfo:
         with patch.object(c, "_request", return_value={"version": "2.10.22"}) as req:
             info = c.get_info()
         assert info.version == "2.10.22"
-        req.assert_called_once_with("info", require_auth=False)
+        req.assert_called_once_with("info")
+
+    def test_get_info_sends_bearer_token(self) -> None:
+        # Semaphore answers 401 on /api/info without the token (ken #1471).
+        c = SemaphoreClient(_cfg())
+        kwargs = c._build_request("info")
+        assert kwargs["headers"]["Authorization"] == "Bearer tok"
 
     def test_get_info_non_dict_raises(self) -> None:
         c = SemaphoreClient(_cfg())

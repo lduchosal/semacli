@@ -15,8 +15,8 @@ INFO_HELP = """\
 Print Semaphore server metadata.
 
 Returns the version string from the server's /api/info endpoint.
-No authentication required — useful for compatibility checks before
-configuring a token.
+Needs a valid token, like every call except `ping` — use `sem ping`
+to test reachability before configuring one.
 """
 
 INFO_EPILOG = """\
